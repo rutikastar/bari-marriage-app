@@ -1,0 +1,14 @@
+{
+  "name": "bari-marriage-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Backend for Bari Marriage (no dependencies)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

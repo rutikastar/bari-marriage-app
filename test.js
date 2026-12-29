@@ -1,0 +1,55 @@
+
+'use strict';
+// Run: npm test   (starts the server on a temp data folder and checks the main flows)
+process.env.DATA_DIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bm-'));
+const server = require('./server'); const assert = require('assert');
+(async () => {
+  await new Promise(r => server.listen(0, r)); const base = 'http://127.0.0.1:' + server.address().port;
+  const call = async (m, p, body, tok) => { const r = await fetch(base + p, { method: m, headers: { 'content-type': 'application/json', ...(tok ? { authorization: 'Bearer ' + tok } : {}) }, body: body ? JSON.stringify(body) : undefined }); return { s: r.status, j: await r.json().catch(() => ({})) }; };
+  const prof = (name, g, dob) => ({ fullName: name, gender: g, dob, location: 'Pune', religion: 'Hindu', education: 'B.Tech', rashi: 'Tula', nakshatra: 'Swati', prefAge: '24-34' });
+  const consent = { terms: true, privacy: true, over18: true };
+  let r = await call('GET', '/api/stats'); assert(r.j.profiles >= 10, 'seeded');
+  r = await call('POST', '/api/profile/create', { phone: '9000000001', password: 'secret1', consent, data: prof('Test Man', 'Man', '2012-01-01') }); assert.strictEqual(r.s, 400, 'under 18 rejected');
+  r = await call('POST', '/api/profile/create', { phone: '9000000001', password: 'secret1', consent: {}, data: prof('Test Man', 'Man', '1995-01-01') }); assert.strictEqual(r.s, 400, 'consent required');
+  const A = (await call('POST', '/api/profile/create', { phone: '9000000001', password: 'secret1', consent, data: prof('Test Man', 'Man', '1995-01-01') })).j;
+  const B = (await call('POST', '/api/profile/create', { phone: '9000000002', password: 'secret2', consent, data: prof('Test Woman', 'Woman', '1996-02-02') })).j;
+  assert(A.token && /^BM\d{6}$/.test(A.id)); r = await call('POST', '/api/profile/create', { phone: '9000000001', password: 'x123456', consent, data: prof('Dup', 'Man', '1995-01-01') }); assert.strictEqual(r.s, 409);
+  r = await call('POST', '/api/auth/login', { phone: '9000000001', password: 'wrong' }); assert.strictEqual(r.s, 401);
+  r = await call('POST', '/api/auth/login', { phone: '9000000001', password: 'secret1' }); assert(r.j.token && r.j.hasProfile);
+  r = await call('GET', '/api/me', null, A.token); assert.strictEqual(r.j.profile.id, A.id);
+  r = await call('GET', '/api/me'); assert.strictEqual(r.s, 401);
+  r = await call('GET', '/api/profiles?sort=match', null, A.token); assert(r.j.profiles.length >= 6 && r.j.profiles.every(p => p.gender === 'Woman'), 'opposite gender'); assert(r.j.profiles[0].match != null);
+  r = await call('GET', '/api/profiles/' + B.id, null, A.token); assert.strictEqual(r.j.data.email, undefined); assert(r.j.guna && r.j.guna.total >= 0, 'guna');
+  r = await call('GET', '/api/chats/' + B.id, null, A.token); assert.strictEqual(r.s, 403, 'chat needs mutual');
+  r = await call('POST', '/api/profiles/' + B.id + '/interest', {}, A.token); assert.strictEqual(r.j.mutual, false);
+  r = await call('GET', '/api/summary', null, B.token); assert.strictEqual(r.j.newInterests, 1);
+  r = await call('GET', '/api/interests', null, B.token); assert.strictEqual(r.j.received.length, 1);
+  r = await call('POST', '/api/profiles/' + A.id + '/interest', {}, B.token); assert.strictEqual(r.j.mutual, true);
+  r = await call('POST', '/api/chats/' + B.id, { text: 'Namaste' }, A.token); assert(r.j.id);
+  r = await call('GET', '/api/summary', null, B.token); assert.strictEqual(r.j.unread, 1);
+  r = await call('GET', '/api/chats/' + A.id, null, B.token); assert.strictEqual(r.j.messages[0].text, 'Namaste'); assert.strictEqual(r.j.messages[0].mine, false);
+  r = await call('GET', '/api/summary', null, B.token); assert.strictEqual(r.j.unread, 0);
+  r = await call('GET', '/api/profiles/' + A.id, null, B.token); assert.strictEqual(r.j.contactVisible, true); assert.strictEqual(r.j.data.phone, '9000000001');
+  r = await call('GET', '/api/views', null, A.token); assert(r.j.profiles.some(p => p.id === B.id), 'view recorded');
+  r = await call('PUT', '/api/me/settings', { hidden: false, photoPrivacy: 'matches' }, B.token); assert.strictEqual(r.j.photoPrivacy, 'matches');
+  r = await call('POST', '/api/profiles/' + B.id + '/block', { on: true }, A.token); r = await call('GET', '/api/profiles/' + B.id, null, A.token); assert.strictEqual(r.s, 404, 'blocked');
+  // plans: Free = 2 searches and 2 filter uses per hour; paid plans hide the sample profiles
+  r = await call('GET', '/api/profiles?q=a', null, A.token); assert.strictEqual(r.s, 200); assert.strictEqual(r.j.usage.s.used, 1);
+  r = await call('GET', '/api/profiles?q=a', null, A.token); assert.strictEqual(r.j.usage.s.used, 1, 'same search not counted twice');
+  r = await call('GET', '/api/profiles?q=b', null, A.token); assert.strictEqual(r.j.usage.s.used, 2);
+  r = await call('GET', '/api/profiles?q=c', null, A.token); assert.strictEqual(r.s, 429); assert.strictEqual(r.j.limit, 's');
+  r = await call('GET', '/api/profiles?minAge=20', null, A.token); assert.strictEqual(r.s, 200); r = await call('GET', '/api/profiles?minAge=21', null, A.token); assert.strictEqual(r.s, 200);
+  r = await call('GET', '/api/profiles?minAge=22', null, A.token); assert.strictEqual(r.s, 429); assert.strictEqual(r.j.limit, 'f');
+  r = await call('GET', '/api/profiles', null, A.token); assert(r.j.profiles.some(p => p.demo), 'free plan shows samples');
+  r = await call('POST', '/api/plan/request', { plan: 'plus' }, A.token); assert(r.j.activated);
+  r = await call('GET', '/api/me', null, A.token); assert.strictEqual(r.j.plan, 'plus'); assert.strictEqual(r.j.usage.s.limit, 200);
+  r = await call('GET', '/api/profiles', null, A.token); assert(r.j.profiles.every(p => !p.demo), 'paid plan hides samples');
+  r = await call('POST', '/api/plan/request', { plan: 'pro' }, A.token); r = await call('GET', '/api/me', null, A.token); assert.strictEqual(r.j.usage.s.limit, null);
+  r = await call('POST', '/api/plan/request', { plan: 'free' }, A.token); r = await call('GET', '/api/profiles', null, A.token); assert(r.j.profiles.some(p => p.demo), 'back to free shows samples');
+  r = await call('POST', '/api/me/password', { old: 'secret1', password: 'newpass1' }, A.token); assert(r.j.ok);
+  r = await call('POST', '/api/me/verify', {}, A.token); assert.strictEqual(r.j.status, 'pending');
+  r = await call('POST', '/api/translate', { texts: ['hello'], to: 'xx' }, A.token); assert.strictEqual(r.s, 400);
+  r = await call('GET', '/api/gunamilan?bRashi=Tula&bNak=Swati&gRashi=Mesha&gNak=Ashwini'); assert(r.j.total != null);
+  r = await call('DELETE', '/api/me', null, B.token); assert(r.j.ok); r = await call('GET', '/api/me', null, B.token); assert.strictEqual(r.s, 401);
+  console.log('All backend checks passed'); server.close(); process.exit(0);
+})().catch(e => { console.error('FAILED', e); process.exit(1); });
